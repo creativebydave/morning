@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Hither Green Board</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:#eee;font-family:Roboto,Arial,sans-serif}
+#app{display:flex;flex-direction:column;height:100%;padding:10px 14px}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333;padding-bottom:8px}
+#clock{font-size:58px;font-weight:700;line-height:1}
+#date{color:#999;font-size:17px}
+#weather{text-align:right}
+#now{font-size:34px}
+#later{color:#aaa;font-size:16px;margin-top:3px}
+main{display:flex;flex:1;min-height:0;padding-top:8px}
+section{flex:1;min-width:0;overflow:hidden}
+section+section{margin-left:18px}
+h2{font-size:17px;color:#ffb300;text-transform:uppercase;letter-spacing:1px;margin-bottom:2px}
+.row{display:flex;align-items:center;border-bottom:1px solid #222;padding:6px 0;font-size:21px}
+.num{width:58px;flex:none;background:#c8102e;border-radius:4px;text-align:center;font-weight:700;padding:2px 0;margin-right:10px}
+.time{width:66px;flex:none;font-weight:700}
+.dest{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.right{margin-left:8px;text-align:right;white-space:nowrap}
+.sub{display:block;font-size:13px;color:#999}
+.good{color:#6c6}.late{color:#ffb300}.bad{color:#ff5252}
+.msg{color:#aaa;padding:10px 0;font-size:17px}
+footer{display:flex;justify-content:space-between;color:#777;font-size:13px;padding-top:4px}
+button{background:none;border:1px solid #444;color:#999;border-radius:4px;padding:4px 10px}
+#setup{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#000;padding:20px;overflow:auto}
+#setup input{width:100%;font-size:16px;padding:8px;margin:6px 0 16px;background:#111;color:#eee;border:1px solid #555}
+#setup button{font-size:18px;padding:8px 20px;color:#eee;margin-right:10px}
+@media (orientation:portrait){main{flex-direction:column}section+section{margin:10px 0 0}}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <div><div id="clock">--:--</div><div id="date"></div></div>
+  <div id="weather"><div id="now">Loading weather</div><div id="later"></div></div>
+</header>
+<main>
+  <section><h2>Trains &middot; Hither Green</h2><div id="trains"></div></section>
+  <section><h2>Buses &middot; Manor Park (Q)</h2><div id="buses"></div></section>
+</main>
+<footer><span id="status"></span><button id="open">Settings</button></footer>
+</div>
+<div id="setup">
+  <p>Rail Data Marketplace consumer key</p>
+  <input id="key" autocomplete="off">
+  <p>Train API address (only change if it differs on your Specification tab)</p>
+  <input id="url" autocomplete="off">
+  <button id="save">Save</button><button id="cancel">Cancel</button>
+</div>
+<script>
+var LAT = 51.452, LON = -0.001;          // Hither Green
+var BUS_STOP = '490009568E';             // Manor Park, Stop Q (SMS 77472)
+var RAIL_URL = 'https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120/GetDepartureBoard/HGR';
+var updated = {};
+
+function $(id){ return document.getElementById(id); }
+function load(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } }
+function store(k,v){ try { localStorage.setItem(k,v); return true; } catch(e){ return false; } }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function pad(n){ return (n<10?'0':'')+n; }
+function hhmm(d){ return pad(d.getHours())+':'+pad(d.getMinutes()); }
+function msg(id,text){ $(id).innerHTML = '<div class="msg">'+esc(text)+'</div>'; }
+
+function get(url, headers, ok, fail){
+  var x = new XMLHttpRequest();
+  x.open('GET', url);
+  x.timeout = 15000;
+  for (var h in headers) x.setRequestHeader(h, headers[h]);
+  x.onload = function(){
+    if (x.status !== 200) return fail(x.status);
+    var data;
+    try { data = JSON.parse(x.responseText); } catch(e){ return fail('bad reply'); }
+    ok(data);
+  };
+  x.onerror = x.ontimeout = function(){ fail(0); };
+  x.send();
+}
+
+// On failure, keep recent results on screen, but never leave old times looking live.
+function failed(id, code){
+  var age = updated[id] ? Date.now() - updated[id] : Infinity;
+  if (age < 3*60000) return;
+  var why = code === 401 || code === 403 ? 'Key rejected. Check Settings.' :
+            code === 0 ? 'No connection.' : 'Not available (error ' + code + ').';
+  msg(id, why);
+  if (id === 'now') $('later').innerHTML = '';
+}
+function done(id){
+  updated[id] = Date.now();
+  $('status').textContent = 'Updated ' + hhmm(new Date());
+}
+
+function buses(){
+  get('https://api.tfl.gov.uk/StopPoint/'+BUS_STOP+'/Arrivals', {}, function(list){
+    done('buses');
+    list.sort(function(a,b){ return a.timeToStation - b.timeToStation; });
+    if (!list.length) return msg('buses','No buses predicted right now.');
+    $('buses').innerHTML = list.slice(0,7).map(function(b){
+      var m = Math.floor(b.timeToStation/60);
+      return '<div class="row"><span class="num">'+esc(b.lineName)+'</span><span class="dest">'+
+        esc(b.destinationName || b.towards || '')+'</span><span class="right">'+
+        (m < 1 ? 'due' : m+' min')+'</span></div>';
+    }).join('');
+  }, function(c){ failed('buses',c); });
+}
+
+function trains(){
+  var key = load('railKey');
+  if (!key) return msg('trains','Tap Settings and paste your free rail key.');
+  var url = load('railUrl') || RAIL_URL;
+  get(url + (url.indexOf('?') < 0 ? '?' : '&') + 'numRows=20', {'x-apikey': key}, function(d){
+    done('trains');
+    var list = (d.trainServices || []).filter(function(s){ return s.operatorCode === 'SE'; });
+    var notes = (d.busServices && d.busServices.length) ? '<div class="msg late">Rail replacement buses listed. Check National Rail.</div>' : '';
+    if (!list.length) { $('trains').innerHTML = notes + '<div class="msg">No Southeastern trains on the live board.</div>'; return; }
+    $('trains').innerHTML = notes + list.slice(0,7).map(function(s){
+      var dest = (s.destination || []).map(function(x){ return x.locationName + (x.via ? ' ' + x.via : ''); }).join(' & ');
+      var etd = s.etd || '';
+      var cls = s.isCancelled || etd === 'Cancelled' ? 'bad' : etd === 'On time' ? 'good' : 'late';
+      var state = cls === 'bad' ? 'Cancelled' : /^\d/.test(etd) ? 'Exp ' + etd : etd;
+      return '<div class="row"><span class="time">'+esc(s.std)+'</span><span class="dest">'+esc(dest)+
+        '</span><span class="right '+cls+'">'+esc(state)+
+        '<span class="sub">'+(s.platform ? 'Plat '+esc(s.platform) : '')+'</span></span></div>';
+    }).join('');
+  }, function(c){ failed('trains',c); });
+}
+
+function sky(c){
+  if (c === 0) return 'Clear';
+  if (c <= 2) return 'Partly cloudy';
+  if (c === 3) return 'Cloudy';
+  if (c <= 48) return 'Fog';
+  if (c <= 57) return 'Drizzle';
+  if (c <= 67) return 'Rain';
+  if (c <= 77) return 'Snow';
+  if (c <= 82) return 'Showers';
+  if (c <= 86) return 'Snow showers';
+  return 'Thunder';
+}
+function weather(){
+  get('https://api.open-meteo.com/v1/forecast?latitude='+LAT+'&longitude='+LON+
+      '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max'+
+      '&timezone=Europe%2FLondon&forecast_days=2', {}, function(d){
+    updated.now = Date.now();
+    var day = d.daily;
+    function line(i,label){
+      return label+' '+Math.round(day.temperature_2m_min[i])+'&ndash;'+Math.round(day.temperature_2m_max[i])+
+        '&deg;, rain '+day.precipitation_probability_max[i]+'%';
+    }
+    $('now').innerHTML = Math.round(d.current.temperature_2m)+'&deg;C '+sky(d.current.weather_code);
+    $('later').innerHTML = line(0,'Today')+'<br>'+line(1,'Tomorrow');
+  }, function(c){ failed('now',c); });
+}
+
+function clock(){
+  var d = new Date();
+  $('clock').textContent = hhmm(d);
+  $('date').textContent = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]+' '+d.getDate()+' '+
+    ['January','February','March','April','May','June','July','August','September','October','November','December'][d.getMonth()];
+}
+
+$('open').onclick = function(){ $('key').value = load('railKey'); $('url').value = load('railUrl') || RAIL_URL; $('setup').style.display = 'block'; };
+$('cancel').onclick = function(){ $('setup').style.display = 'none'; };
+$('save').onclick = function(){
+  if (!store('railKey', $('key').value.trim()) || !store('railUrl', $('url').value.trim())) alert('This browser will not save settings.');
+  $('setup').style.display = 'none'; updated.trains = 0; msg('trains','Loading'); trains();
+};
+
+// Keep the screen on where the browser supports it.
+function awake(){ if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function(){}); }
+document.addEventListener('visibilitychange', function(){ if (!document.hidden) { awake(); buses(); trains(); weather(); } });
+
+msg('trains','Loading'); msg('buses','Loading');
+clock(); buses(); trains(); weather(); awake();
+setInterval(clock, 1000);
+setInterval(buses, 30000);
+setInterval(trains, 60000);
+setInterval(weather, 15*60000);
+</script>
+</body>
+</html>
